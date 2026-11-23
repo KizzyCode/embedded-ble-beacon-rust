@@ -166,7 +166,7 @@ impl Ppi {
         Self { ppi }
     }
 
-    /// Takes permanent ownership of the PPI peripheral and returns channel `0` and `1`
+    /// Takes permanent ownership of the PPI peripheral and returns channels `0` and `1`
     pub fn channels(self) -> (PpiChannel, PpiChannel) {
         unsafe {
             // SAFETY: We exclusively own the PPI at this point, and the channels are non-overlapping
@@ -175,7 +175,7 @@ impl Ppi {
     }
 }
 
-/// A uniquely owned PPI channel
+/// An exclusively owned PPI channel
 pub struct PpiChannel {
     channel: usize,
 }
@@ -186,9 +186,9 @@ impl PpiChannel {
     /// [`Ppi0`](https://docs.rs/nrf52840-hal/0.19.0/nrf52840_hal/ppi/struct.Ppi0.html) from the `nrf52840-hal`-crate.
     ///
     /// # Safety
-    /// When using this function, you guarantee that you fully transfer the ownership of the PPI channel for the given
-    /// channel id.
-    pub unsafe fn claim<T>(channel: usize, _proof_of_ownership: T) -> Self {
+    /// You must only pass channels you have exclusive ownership of. When you pass a channel, you transfer its ownership
+    /// and must not use it anymore.
+    pub unsafe fn claim<T>(channel: usize, _opaque_proof_of_ownership: T) -> Self {
         assert!(matches!(channel, 0..=19), "invalid PPI channel index");
         Self { channel }
     }
