@@ -11,7 +11,7 @@ try:
         raise RuntimeError("This CircuitPython board has no usable BLE adapter")
 
     _bleio.adapter.start_advertising(
-        b"\x1F\x21"
+        b"\x2A\x21"
         b"\x21\x84\x0B\xCE\x67\x67\xAA\xBA\xA7\x4F\xBF\x92\x50\x9E\x10\x38"
         b"::ble beacon test message",
         connectable=False,
