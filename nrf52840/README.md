@@ -23,31 +23,33 @@ correctness and edge-case considerations.
 ## Example
 ```rust,no_run
 use nrf52840_ble_beacon::hal::DeviceInfo;
-use nrf52840_ble_beacon::tx::TxPacket;
-use nrf52840_ble_beacon::{BleBeaconRxRadio, BleBeaconTxRadio, BleRadio};
+use nrf52840_ble_beacon::packet::{BeaconPacket, RxConfig, ServiceConfig, TxConfig};
+use nrf52840_ble_beacon::BleRadio;
 
 const SERVICE_UUID: u128 = 0x89535270_64A1_4CC9_A1B5_D990B0ABA07A;
+const PAYLOAD: &str = "testolope";
 
 async fn send(radio: &mut BleRadio, device_info: DeviceInfo) {
-    let packet = TxPacket::new(0, 1, SERVICE_UUID, b"beacon payload");
-    let mut transmitter = BleBeaconTxRadio::new(radio, device_info);
-
-    // Advertise on primary channel 37 and send the payload on secondary channel 0
-    transmitter.send(&packet, (37, 0)).await;
+    // Send the payload on advertisement channel 37 and secondary channel 0
+    let service = ServiceConfig::new(device_info.mac_address(), 0, SERVICE_UUID);
+    let txconfig = TxConfig::new(37, 0, 0, PAYLOAD.as_bytes());
+    
+    // Advertise packet
+    let packet = BeaconPacket::new(service, txconfig);
+    radio.as_tx().send(&packet).await;
 }
 
 async fn receive(radio: &mut BleRadio) {
-    let mut receiver = BleBeaconRxRadio::new(radio);
-    let packet = receiver.receive(37).await;
+    let rxconfig = RxConfig::new(37);
+    let packet = radio.as_rx().receive(rxconfig).await;
 
     if packet.service_uuid() == SERVICE_UUID {
+        let (mac, mac_is_random) = packet.mac();
         let payload = packet.payload();
-        // Process `payload`, `packet.mac()`, and `packet.mac_is_random()` here
+        todo!("do something with the incoming data here");
     }
 }
 ```
 
 ## TODO
 - [ ] Support for Coded PHY
-- [ ] Make radio fully IRQ driven with control channels for config and I/O
-- [ ] More generic structure to support more beacon formats

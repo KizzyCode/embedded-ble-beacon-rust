@@ -81,16 +81,12 @@ macro_rules! raw_timer_dispatch {
 impl RawTimer {
     /// Configures a stopped timer as a 32-bit counter running at 1 MHz
     pub(crate) fn configure_1mhz(&self) {
-        self.stop();
         raw_timer_dispatch!(self, |timer| {
             timer.mode.write(|writer| writer.mode().timer());
-            timer.shorts.reset();
             // SAFETY: Prescaler value four divides the timer clock by `2^4`, producing `16 MHz / 16 = 1 MHz`
             timer.prescaler.write(|writer| writer.prescaler().variant(4));
             timer.bitmode.write(|writer| writer.bitmode()._32bit());
         });
-        self.reset_compare_event();
-        self.reset_compare1_event();
     }
 
     /// Configures a stopped timer as a 32-bit one-shot running at 1 MHz
@@ -101,16 +97,19 @@ impl RawTimer {
         });
     }
 
-    /// Stops and clears the timer before setting compare zero
+    /// Clears the stopped timer before setting compare zero
     pub(crate) fn prepare(&self, ticks: u32) {
-        self.stop();
         raw_timer_dispatch!(self, |timer| timer.tasks_clear.write(|writer| writer.tasks_clear().set_bit()));
         self.set_compare0(ticks);
     }
 
+    /// Reads the deadline stored in compare zero
+    pub(crate) fn compare0(&self) -> u32 {
+        raw_timer_dispatch!(self, |timer| timer.cc[0].read().cc().bits())
+    }
+
     /// Sets compare zero without changing the running counter
     pub(crate) fn set_compare0(&self, ticks: u32) {
-        self.reset_compare_event();
         raw_timer_dispatch!(self, |timer| {
             // CC[0] stores the complete unsigned range `0x0000_0000..=0xFFFF_FFFF`, so `ticks` maps bit-for-bit
             timer.cc[0].write(|writer| writer.cc().variant(ticks));
@@ -119,11 +118,17 @@ impl RawTimer {
 
     /// Sets compare one without changing the running counter
     pub(crate) fn set_compare1(&self, ticks: u32) {
-        self.reset_compare1_event();
         raw_timer_dispatch!(self, |timer| {
             // CC[1] stores the complete unsigned range `0x0000_0000..=0xFFFF_FFFF`, so `ticks` maps bit-for-bit
             timer.cc[1].write(|writer| writer.cc().variant(ticks));
         });
+    }
+
+    /// Checks whether the one-shot reached CC[0] before CC[1] was armed for the same tick
+    pub(crate) fn missed_compare1(&self) -> bool {
+        raw_timer_dispatch!(self, |timer| {
+            timer.events_compare[0].read().bits() != 0 && timer.events_compare[1].read().bits() == 0
+        })
     }
 
     /// Captures and returns the current counter value
@@ -166,31 +171,37 @@ impl Ppi {
         Self { ppi }
     }
 
-    /// Takes permanent ownership of the PPI peripheral and returns channel `0` and `1`
-    pub fn channels(self) -> (PpiChannel, PpiChannel) {
+    /// Takes permanent ownership of the PPI peripheral and returns channels `0` and `1`
+    pub fn channels(self) -> (PpiCh, PpiCh) {
         unsafe {
             // SAFETY: We exclusively own the PPI at this point, and the channels are non-overlapping
-            (PpiChannel::claim(0, self.ppi), PpiChannel::claim(1, (/* self.ppi */)))
+            (PpiCh::claim(0, self.ppi), PpiCh::claim(1, ()))
         }
     }
 }
 
-/// A uniquely owned PPI channel
-pub struct PpiChannel {
+/// An exclusively owned PPI channel
+pub struct PpiCh {
     channel: usize,
 }
-impl PpiChannel {
+impl PpiCh {
     /// Claims the PPI channel with the given ID
     ///
     /// This funtion is useful if you already have ownership over an individual channel from another source; e.g.
     /// [`Ppi0`](https://docs.rs/nrf52840-hal/0.19.0/nrf52840_hal/ppi/struct.Ppi0.html) from the `nrf52840-hal`-crate.
     ///
     /// # Safety
-    /// When using this function, you guarantee that you fully transfer the ownership of the PPI channel for the given
-    /// channel id.
-    pub unsafe fn claim<T>(channel: usize, _proof_of_ownership: T) -> Self {
+    /// You must only pass channels you have exclusive ownership of. When you pass a channel, you transfer its ownership
+    /// and must not use it anymore.
+    pub unsafe fn claim<T>(channel: usize, _opaque_proof_of_ownership: T) -> Self {
         assert!(matches!(channel, 0..=19), "invalid PPI channel index");
-        Self { channel }
+        let owned = Self { channel };
+        owned.disable();
+
+        // SAFETY: The caller transferred exclusive ownership of this validated channel
+        let ppi = unsafe { &*PPI::ptr() };
+        ppi.fork.get(channel).expect("validated PPI channel").tep.reset();
+        owned
     }
 
     /// Enables channel `n` by writing the one-hot mask `1 << n` to `CHENSET` without changing its endpoints

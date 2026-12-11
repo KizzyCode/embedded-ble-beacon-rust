@@ -12,7 +12,7 @@ try:
 
     print("Scanning for beacons...")
     for beacon in _bleio.adapter.start_scan(minimum_rssi=-127,extended=True, buffer_size=3072, window=0.1, interval=0.1, active=False):
-        if not beacon.connectable and not beacon.scan_response:
+        if not beacon.connectable and not beacon.scan_response and b"::ble beacon test message" in beacon.advertisement_bytes:
             print(beacon.address, beacon.advertisement_bytes)
 
 
