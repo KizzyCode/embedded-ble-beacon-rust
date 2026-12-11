@@ -60,9 +60,9 @@ pub struct BleRadioRx<'a> {
 }
 impl<'a> BleRadioRx<'a> {
     /// Starts listening on a primary advertising channel and waits for a complete beacon
-    pub fn receive(&mut self, rx_config: RxConfig) -> impl Future<Output = BeaconPacket> {
-        self.radio.statemachine.with_mut(|state| state.set_filter_rx(rx_config.filter));
-        self.radio.statemachine.with_mut(|state| state.start_rx(rx_config.adv_channel, rx_config.adv_coded_phy_s8));
+    pub fn receive(&mut self, rx: RxConfig) -> impl Future<Output = BeaconPacket> {
+        self.radio.statemachine.with_mut(|state| state.set_filter_rx(rx.filter));
+        self.radio.statemachine.with_mut(|state| state.start_rx(rx.adv_channel, rx.adv_coded_phy_s8));
 
         future::poll_fn(move |cx| {
             // Yield if the radio has not made any progress yet
@@ -79,8 +79,7 @@ impl<'a> BleRadioRx<'a> {
                 Poll::Ready(packet)
             } else {
                 // Whatever we received was not what we expected, so try again
-                (self.radio.statemachine)
-                    .with_mut(|state| state.start_rx(rx_config.adv_channel, rx_config.adv_coded_phy_s8));
+                self.radio.statemachine.with_mut(|state| state.start_rx(rx.adv_channel, rx.adv_coded_phy_s8));
                 Poll::Pending
             }
         })

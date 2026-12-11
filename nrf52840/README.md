@@ -50,6 +50,3 @@ async fn receive(radio: &mut BleRadio) {
     }
 }
 ```
-
-## TODO
-- [ ] Support for Coded PHY

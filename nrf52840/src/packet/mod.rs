@@ -189,7 +189,7 @@ impl BeaconPacket {
             aux_ptr: [tx.aux_channel | unit_bit, low, high | aux_ptr_phy_s8],
             adi: adi.to_le_bytes(),
             _channel: tx.adv_channel,
-            _coded_phy_s8: u8::from(tx.adv_coded_phy_s8),
+            _coded_phy_s8: tx.adv_coded_phy_s8 as u8,
             ..AdvExtInd24::EMPTY
         };
 
@@ -224,6 +224,7 @@ impl BeaconPacket {
         // Exactly one PDU carries AdvA. Both must identify the same advertising set and data.
         // SAFETY: Each flag pair selects the corresponding on-air bodies.
         let (adv_adi, aux_adi) = match (adv.as_untyped().flags, unsafe { aux.aux9.flags }) {
+            (AdvExtInd::FLAGS_24, AuxAdvInd::FLAGS_8) => unsafe { (adv.adv24.adi, aux.aux8.adi) },
             (AdvExtInd::FLAGS_24, AuxAdvInd::FLAGS_9) => unsafe { (adv.adv24.adi, aux.aux9.adi) },
             (AdvExtInd::FLAGS_25, AuxAdvInd::FLAGS_8) => unsafe { (adv.adv25.adi, aux.aux8.adi) },
             _ => return None,

@@ -167,7 +167,7 @@ const _ASSERT_AUXADVIND9_LAYOUT: () = {
 #[repr(C, align(4))]
 pub union AuxAdvInd {
     /// Untyped aux packet
-    pub adv: AuxAdvIndUntyped,
+    pub aux: AuxAdvIndUntyped,
     /// Auxiliary view without AdvA
     pub aux8: AuxAdvInd8,
     /// Auxiliary view with AdvA
@@ -192,7 +192,7 @@ impl AuxAdvInd {
     /// Gets `self` as [`AdvExtIndUntyped`]
     pub fn as_untyped(&self) -> &AuxAdvIndUntyped {
         // SAFETY: `AdvExtIndAny` carries only unaligned `u8` sequences where any in-memory representation is sound
-        unsafe { &self.adv }
+        unsafe { &self.aux }
     }
 
     /// Gets `self` as [`AuxAdvInd8`]
