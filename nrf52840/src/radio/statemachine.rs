@@ -3,7 +3,8 @@
 use crate::cell::MutexCell;
 use crate::hal::{HfClock, PpiCh, RawTimer};
 use crate::packet::BeaconPacket;
-use crate::packet::dma::{AdvExtInd, AuxAdvInd};
+use crate::packet::adv::AdvExtInd;
+use crate::packet::aux::AuxAdvInd;
 use core::mem;
 use core::sync::atomic::{self, Ordering};
 use core::task::{Context, Waker};
@@ -121,8 +122,9 @@ impl RadioStatemachine {
         const TXEN_LEAD_US: u32 = 40 - 10;
 
         // Decode the aux pointer
-        let aux_offset_count = u16::from_le_bytes([adv.aux_ptr[1], adv.aux_ptr[2] & 0x1f]) as u32;
-        let aux_offset_unit_us = match adv.aux_ptr[0] & AdvExtInd::AUX_OFFSET_UNIT_BIT == 0 {
+        let aux_ptr = adv.valid_aux_ptr().expect("invalid discovery packet");
+        let aux_offset_count = u16::from_le_bytes([aux_ptr[1], aux_ptr[2] & 0x1f]) as u32;
+        let aux_offset_unit_us = match aux_ptr[0] & AdvExtInd::AUX_OFFSET_UNIT_BIT == 0 {
             true => 30u32,
             false => 300u32,
         };
@@ -130,7 +132,9 @@ impl RadioStatemachine {
         // Compute and validate the aux offset
         #[allow(clippy::arithmetic_side_effects, reason = "can never overflow")]
         let aux_offset_us = aux_offset_count * aux_offset_unit_us;
-        match adv._coded_phy_s8 {
+        // SAFETY: All discovery views store TX metadata at identical offsets
+        let (coded_phy_s8, channel) = unsafe { (adv.adv._coded_phy_s8 != 0, adv.adv._channel) };
+        match coded_phy_s8 {
             false => assert!(aux_offset_us >= BeaconPacket::MIN_AUX_OFFSET_US, "aux offset is too small"),
             true => assert!(aux_offset_us >= BeaconPacket::MIN_AUX_OFFSET_US_PHYS8, "aux offset is too small"),
         }
@@ -153,8 +157,8 @@ impl RadioStatemachine {
         self.timer.set_compare1(0);
 
         // Set the PHY mode and tune into the target channel
-        self.set_phy(adv._coded_phy_s8, true);
-        self.enter_channel(adv._channel);
+        self.set_phy(coded_phy_s8, true);
+        self.enter_channel(channel);
         // SAFETY: Static storage keeps the aligned packet alive for the complete EasyDMA transaction
         self.radio.packetptr.write(|writer| writer.packetptr().variant(ADV_EXT_IND.raw_ptr_dma() as u32));
 
@@ -179,7 +183,7 @@ impl RadioStatemachine {
         atomic::compiler_fence(Ordering::Acquire);
 
         // Decode the aux pointer
-        let aux_ptr = ADV_EXT_IND.with_mut(|adv| adv.aux_ptr);
+        let aux_ptr = ADV_EXT_IND.with_mut(|adv| adv.valid_aux_ptr()).expect("validated discovery packet");
         let aux_channel = aux_ptr[0] & AdvExtInd::AUX_CHANNEL_MASK;
         let aux_coded_phy_s8 = aux_ptr[2] & AdvExtInd::AUX_CODED_PHY > 0;
 
@@ -257,10 +261,10 @@ impl RadioStatemachine {
         // Order the discovery buffer read after DMA completion
         atomic::compiler_fence(Ordering::Acquire);
         let adv_ext_ind = ADV_EXT_IND.get();
-        let true = (AUX_ADV_IND_FILTER.get())(adv_ext_ind) else {
+        let Some(aux_ptr) = adv_ext_ind.valid_aux_ptr() else {
             return false;
         };
-        let Some(aux_ptr) = adv_ext_ind.valid_aux_ptr() else {
+        let true = (AUX_ADV_IND_FILTER.get())(adv_ext_ind) else {
             return false;
         };
 

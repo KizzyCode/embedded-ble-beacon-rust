@@ -1,8 +1,10 @@
 //! A beacon represented by its discovery and auxiliary radio packets
 
-pub mod dma;
+use crate::packet::adv::{AdvExtInd, AdvExtInd24};
+use crate::packet::aux::{AuxAdvInd, AuxAdvInd9};
 
-use self::dma::{AdvExtInd, AuxAdvInd};
+pub mod adv;
+pub mod aux;
 
 /// Shared, static configuration for the offered beacon service
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,7 +146,7 @@ impl RxConfig {
 }
 
 /// A beacon with one auxiliary PDU carrying a 128-bit Service Data element
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub struct BeaconPacket {
     /// The discovery packet
     adv: AdvExtInd,
@@ -153,7 +155,7 @@ pub struct BeaconPacket {
 }
 impl BeaconPacket {
     /// The maximum length of the application payload in bytes
-    pub const MAX_PAYLOAD_LEN: usize = AuxAdvInd::MAX_PAYLOAD_LEN;
+    pub const MAX_PAYLOAD_LEN: usize = AuxAdvInd9::MAX_PAYLOAD_LEN;
 
     /// First 30 µs boundary after 136 µs of discovery airtime and 300 µs of auxiliary frame space for 1M
     pub const MIN_AUX_OFFSET_US: u32 = 450;
@@ -182,31 +184,35 @@ impl BeaconPacket {
             false => 0,
         };
 
-        // Create ADV_EXT_IND packet
-        let adv = AdvExtInd {
+        // Create ADV_EXT_IND type 24 packet
+        let adv24 = AdvExtInd24 {
             aux_ptr: [tx.aux_channel | unit_bit, low, high | aux_ptr_phy_s8],
             adi: adi.to_le_bytes(),
             _channel: tx.adv_channel,
-            _coded_phy_s8: tx.adv_coded_phy_s8,
-            ..AdvExtInd::EMPTY
+            _coded_phy_s8: u8::from(tx.adv_coded_phy_s8),
+            ..AdvExtInd24::EMPTY
+        };
+
+        // Create AUX_ADV_IND type 9 packet
+        let data = tx.data.as_ref();
+        #[allow(clippy::arithmetic_side_effects, reason = "the validated payload and headers fit in one PDU")]
+        let mut aux9 = AuxAdvInd9 {
+            header: AuxAdvInd::EXT_ADV_PDU | ((service.mac_is_random as u8) << 6),
+            len: AuxAdvInd9::PDU_OVERHEAD + data.len() as u8,
+            mac: [m5, m4, m3, m2, m1, m0],
+            adi: adi.to_le_bytes(),
+            ad_len: AuxAdvInd::AD_OVERHEAD + data.len() as u8,
+            service_uuid: service.service_uuid.to_le_bytes(),
+            payload: [0; _],
+            ..AuxAdvInd9::EMPTY
         };
 
         // Create AUX_ADV_IND packet
-        #[allow(clippy::arithmetic_side_effects, reason = "the validated payload len can never overflow u128")]
-        let mut aux = AuxAdvInd {
-            header: AuxAdvInd::EXT_ADV_PDU | ((service.mac_is_random as u8) << 6),
-            mac: [m5, m4, m3, m2, m1, m0],
-            service_uuid: service.service_uuid.to_le_bytes(),
-            ad_len: AuxAdvInd::AD_OVERHEAD + tx.data.as_ref().len() as u8,
-            len: AuxAdvInd::PDU_OVERHEAD + tx.data.as_ref().len() as u8,
-            adi: adi.to_le_bytes(),
-            ..AuxAdvInd::EMPTY
-        };
+        #[allow(clippy::indexing_slicing, reason = "the TX config validates the payload length")]
+        aux9.payload[..data.len()].copy_from_slice(data);
 
-        // Copy the payload into the aux packet and init self
-        #[allow(clippy::indexing_slicing, reason = "the validated payload len can never overflow the buffer")]
-        aux.payload[..tx.data.as_ref().len()].copy_from_slice(tx.data.as_ref());
-        Self { adv, aux }
+        // Init self
+        Self { adv: AdvExtInd { adv24 }, aux: AuxAdvInd { aux9 } }
     }
 
     /// Validates a received pair and adopts both radio buffers
@@ -215,10 +221,18 @@ impl BeaconPacket {
         let _valid_aux_windows = adv.valid_aux_ptr()?;
         let _valid_aux_payload = aux.valid_payload()?;
 
-        // Pair the validated packets by advertising set and data ID
-        let true = adv.adi == aux.adi else {
-            return None;
+        // Exactly one PDU carries AdvA. Both must identify the same advertising set and data.
+        // SAFETY: Each flag pair selects the corresponding on-air bodies.
+        let (adv_adi, aux_adi) = match (adv.as_untyped().flags, unsafe { aux.aux9.flags }) {
+            (AdvExtInd::FLAGS_24, AuxAdvInd::FLAGS_9) => unsafe { (adv.adv24.adi, aux.aux9.adi) },
+            (AdvExtInd::FLAGS_25, AuxAdvInd::FLAGS_8) => unsafe { (adv.adv25.adi, aux.aux8.adi) },
+            _ => return None,
         };
+
+        // See if adv and aux match
+        if adv_adi != aux_adi {
+            return None;
+        }
 
         // Init self
         Some(Self { adv, aux })
@@ -230,24 +244,55 @@ impl BeaconPacket {
     }
 
     /// The advertiser MAC in display order as `(mac, mac_is_random)`
-    pub fn mac(&self) -> ([u8; 6], bool) {
-        let [m5, m4, m3, m2, m1, m0] = self.aux.mac;
-        ([m0, m1, m2, m3, m4, m5], self.aux.header & AuxAdvInd::RANDOM_ADDRESS != 0)
+    pub fn mac(&self) -> Option<([u8; 6], bool)> {
+        // Take the MAC either from the adv or aux packet
+        let ([m5, m4, m3, m2, m1, m0], header) = match (self.adv.as_25(), self.aux.as_9()) {
+            (Some(adv), None) => (adv.mac, adv.header),
+            (None, Some(aux)) => (aux.mac, aux.header),
+            _ => return None,
+        };
+
+        // Return MAC address and randomness flag
+        Some(([m0, m1, m2, m3, m4, m5], header & AuxAdvInd::RANDOM_ADDRESS != 0))
     }
 
     /// The four-bit advertising set ID from ADI
     pub fn advertising_set_id(&self) -> u8 {
-        (u16::from_le_bytes(self.adv.adi) >> 12) as u8
+        // SAFETY: The validated primary flags select the body containing ADI
+        let adi = match self.adv.as_untyped().flags {
+            AdvExtInd::FLAGS_24 => unsafe { self.adv.adv24.adi },
+            AdvExtInd::FLAGS_25 => unsafe { self.adv.adv25.adi },
+            _ => unreachable!("invalid adv packet flags"),
+        };
+
+        // Decode advertising set ID
+        (u16::from_le_bytes(adi) >> 12) as u8
     }
 
     /// The twelve-bit advertising data ID from ADI
     pub fn data_id(&self) -> u16 {
-        u16::from_le_bytes(self.adv.adi) & 0x0fff
+        // SAFETY: The validated primary flags select the body containing ADI
+        let adi = match self.adv.as_untyped().flags {
+            AdvExtInd::FLAGS_24 => unsafe { self.adv.adv24.adi },
+            AdvExtInd::FLAGS_25 => unsafe { self.adv.adv25.adi },
+            _ => unreachable!("invalid adv packet flags"),
+        };
+
+        // Decode data ID
+        u16::from_le_bytes(adi) & 0x0fff
     }
 
     /// The 128-bit UUID identifying the advertised service
     pub fn service_uuid(&self) -> u128 {
-        u128::from_le_bytes(self.aux.service_uuid)
+        // SAFETY: The validated auxiliary flags select the body containing Service Data.
+        let uuid = match unsafe { self.aux.aux9.flags } {
+            AuxAdvInd::FLAGS_8 => unsafe { self.aux.aux8.service_uuid },
+            AuxAdvInd::FLAGS_9 => unsafe { self.aux.aux9.service_uuid },
+            _ => unreachable!("invalid aux packet flags"),
+        };
+
+        // Represent the UUID as u128
+        u128::from_le_bytes(uuid)
     }
 
     /// Borrows the application bytes from the Service Data element
