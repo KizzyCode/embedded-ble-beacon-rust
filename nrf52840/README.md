@@ -44,7 +44,7 @@ async fn receive(radio: &mut BleRadio) {
     let packet = radio.as_rx().receive(rxconfig).await;
 
     if packet.service_uuid() == SERVICE_UUID {
-        let (mac, mac_is_random) = packet.mac();
+        let mac = packet.mac();
         let payload = packet.payload();
         todo!("do something with the incoming data here");
     }
