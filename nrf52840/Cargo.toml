@@ -1,6 +1,6 @@
 [package]
 name = "nrf52840-ble-beacon"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
 authors = ["KizzyCode Software Labs./Keziah Biermann <development@kizzycode.de>"]
 keywords = []
@@ -16,7 +16,12 @@ appveyor = { repository = "KizzyCode/embedded-ble-beacon-rust" }
 
 
 [features]
-default = []
+default = ["anomaly191", "anomaly279"]
+
+# https://docs.nordicsemi.com/r/bundle/errata_nrf52840_rev3/page/err/nrf52840/rev3/latest/anomaly_840_191.html
+anomaly191 = []
+# https://docs.nordicsemi.com/r/bundle/errata_nrf52840_rev3/page/err/nrf52840/rev3/latest/anomaly_840_279.html
+anomaly279 = []
 
 
 [dependencies]
@@ -27,6 +32,9 @@ version = "0.12.2"
 features = ["rt"]
 
 [dev-dependencies]
+cortex-m = { version = "0.7.8", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7.6"
+cortex-m-semihosting = "0.6.0"
 
 
 [profile.release]

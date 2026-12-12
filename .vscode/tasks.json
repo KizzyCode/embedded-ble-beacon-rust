@@ -10,6 +10,24 @@
 			"label": "rust: cargo build",
 			"group": {
                 "kind": "build",
+                "isDefault": false
+            },
+			"presentation": {
+				"reveal": "silent",
+				"revealProblems": "onProblem",
+			}
+		},
+		{
+			"type": "cargo",
+			"command": "build",
+			"args": ["--examples"],
+			"dependsOn": ["rust: cargo build"],
+			"problemMatcher": [
+				"$rustc"
+			],
+			"label": "rust: cargo build examples",
+			"group": {
+                "kind": "build",
                 "isDefault": true
             },
 			"presentation": {

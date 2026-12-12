@@ -16,7 +16,7 @@ matrix:
   fast_finish: true
 
 
-# Build app
+# Run host tests and build firmware
 for:
   - install:
       - curl https://sh.rustup.rs -sSf -o rustup-init.sh
@@ -24,7 +24,10 @@ for:
       - source $HOME/.cargo/env
       - rustup target add "$TARGET"
     test_script:
-      # Only build as we do not emulate the microcontroller to really run the code
-      - cd "$FIRMWARE" 
+      - cd "$FIRMWARE"
       - cargo build --verbose
       - cargo build --verbose --release
+      - cargo xlibtest --verbose
+      - cargo xlibtest --verbose --release
+      - cargo xdoctest --verbose
+      - cargo xdoctest --verbose --release
