@@ -30,11 +30,14 @@ async fn receive() -> ! {
     let clock = HfClock::start(peripherals.CLOCK);
     let (ppi0, ppi1) = Ppi::new(peripherals.PPI).channels();
     let mut radio = BleRadio::new(peripherals.RADIO, RawTimer::Timer0(peripherals.TIMER0), ppi0, ppi1, clock);
-    let mut receiver = radio.as_rx();
 
+    let rxconfig = RxConfig::new(37);
     let mut rxnum = 0u16;
     'recv_loop: loop {
-        let packet = receiver.receive(RxConfig::new(37)).await;
+        let Some(packet) = radio.receive(&rxconfig).await else {
+            continue 'recv_loop;
+        };
+
         if packet.service_uuid() == SERVICE_UUID {
             let mac = packet.mac();
             let Ok(payload) = str::from_utf8(packet.payload()) else {

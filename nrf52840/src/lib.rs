@@ -17,4 +17,4 @@ pub mod packet;
 pub mod radio;
 
 pub use crate::packet::{BeaconPacket, RxConfig, ServiceConfig, TxConfig};
-pub use crate::radio::{BleRadio, BleRadioRx, BleRadioTx};
+pub use crate::radio::BleRadio;

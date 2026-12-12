@@ -33,7 +33,6 @@ async fn send() -> ! {
     let clock = HfClock::start(peripherals.CLOCK);
     let (ppi0, ppi1) = Ppi::new(peripherals.PPI).channels();
     let mut radio = BleRadio::new(peripherals.RADIO, RawTimer::Timer0(peripherals.TIMER0), ppi0, ppi1, clock);
-    let mut transmitter = radio.as_tx();
 
     let mac = device.mac_address();
     let service = ServiceConfig::new(mac, 0, SERVICE_UUID);
@@ -44,19 +43,19 @@ async fn send() -> ! {
         // Send the same beacon across all discovery channels and spread it over the data channels
         let txconfig = TxConfig::new(37, 0, txnum, payload);
         let packet = BeaconPacket::new(service, txconfig);
-        transmitter.send(&packet).await;
+        radio.send(&packet).await;
 
         let txconfig = TxConfig::new(38, 18, txnum, payload);
         let packet = BeaconPacket::new(service, txconfig);
-        transmitter.send(&packet).await;
+        radio.send(&packet).await;
 
         let txconfig = TxConfig::new(39, 36, txnum, payload);
         let packet = BeaconPacket::new(service, txconfig);
-        transmitter.send(&packet).await;
+        radio.send(&packet).await;
 
         #[cfg(debug_assertions)]
         cortex_m_semihosting::hprintln!("TX 0x{txnum:04X}: {mac:02X?} {payload}");
-        txnum = txnum.wrapping_add(1);
+        txnum = (txnum + 1) & 0x0FFF;
         delay.delay_ms(1_000);
     }
 }

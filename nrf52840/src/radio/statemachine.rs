@@ -55,18 +55,6 @@ pub struct RadioStatemachine {
 impl RadioStatemachine {
     /// Initializes the RADIO for BLE extended advertising
     pub fn init(radio: RADIO, timer: RawTimer, ppi0: PpiCh, ppi1: PpiCh, clk: HfClock) -> &'static MutexCell<Self> {
-        let scheduled = ScheduledOperation::None;
-        let mut this =
-            Self { radio, timer, ppi0, ppi1, has_completion_event: false, scheduled, waker: None, _clk: clk };
-
-        // Configure the peripheral before publishing state to the interrupt handler
-        this.startup();
-        RADIO_STATE.set(this);
-        &RADIO_STATE
-    }
-
-    /// Initializes the RADIO for BLE extended advertising
-    pub fn startup(&mut self) {
         /// The BLE advertising access address shifted for a three-byte RADIO base
         const ADVERTISING_ACCESS_ADDRESS_BASE: u32 = 0x89BE_D600;
         /// The prefix byte completing the BLE advertising access address
@@ -76,19 +64,25 @@ impl RadioStatemachine {
         /// The initial value used by the BLE advertising CRC
         const ADVERTISING_CRC_INITIAL_VALUE: u32 = 0x55_55_55;
 
-        // Keep inherited RADIO interrupts from running while we configure the peripheral
-        NVIC::mask(Interrupt::RADIO);
+        // Init self
+        let scheduled = ScheduledOperation::None;
+        let mut this =
+            Self { radio, timer, ppi0, ppi1, has_completion_event: false, scheduled, waker: None, _clk: clk };
 
-        // Ensure the peripheral is powered, and configure the transmit power and the empty symbol emitted when no
-        // packet bits are available
-        self.radio.power.write(|writer| writer.power().enabled());
-        self.radio.modecnf0.write(|writer| writer.ru().fast().dtx().center());
-        self.radio.txpower.write(|writer| writer.txpower().pos8d_bm());
+        // Power RADIO and stop any inherited operation before configuring the peripheral
+        cortex_m::interrupt::free(|_| {
+            this.radio.power.write(|writer| writer.power().enabled());
+            this.stop();
+        });
+
+        // Configure the transmit power and the empty symbol emitted when no packet bits are available
+        this.radio.modecnf0.write(|writer| writer.ru().fast().dtx().center());
+        this.radio.txpower.write(|writer| writer.txpower().pos8d_bm());
 
         // `PCNF1 = 0b0000_00WE_0000_0BBB_SSSS_SSSS_MMMM_MMMM` encodes whitening W, endianness E, base length B, static
         // length S, and maximum length M; W = 1 enables whitening, E = 0 selects little-endian processing, B = 3
         // selects a three-byte base, S = 0 adds no static bytes, and M = 255 permits the full payload
-        self.radio.pcnf1.write(|writer| {
+        this.radio.pcnf1.write(|writer| {
             // SAFETY: The values fit their fields and describe the BLE packet layout
             writer.maxlen().variant(255).statlen().variant(0).balen().variant(3).endian().little().whiteen().enabled()
         });
@@ -96,24 +90,21 @@ impl RadioStatemachine {
         // Prefix P = 0x8E and three-byte base B = 0x89BE_D6 select numeric access address 0x8E89_BED6; the RADIO
         // transmits this multi-octet BLE field least-significant octet first as `[0xD6, 0xBE, 0x89, 0x8E]`
         // SAFETY: Every bit is valid in the base address field
-        self.radio.base0.write(|writer| writer.base0().variant(ADVERTISING_ACCESS_ADDRESS_BASE));
+        this.radio.base0.write(|writer| writer.base0().variant(ADVERTISING_ACCESS_ADDRESS_BASE));
         // SAFETY: Every bit is valid in the address prefix field
-        self.radio.prefix0.write(|writer| writer.ap0().variant(ADVERTISING_ACCESS_ADDRESS_PREFIX));
+        this.radio.prefix0.write(|writer| writer.ap0().variant(ADVERTISING_ACCESS_ADDRESS_PREFIX));
         // Select logical address zero, which combines BASE0 with PREFIX0.AP0 for the advertising access address
-        self.radio.txaddress.write(|writer| writer.txaddress().variant(0));
+        this.radio.txaddress.write(|writer| writer.txaddress().variant(0));
         // Generate a three-byte CRC over the PDU while excluding the radio access address
-        self.radio.crccnf.write(|writer| writer.len().three().skipaddr().skip());
+        this.radio.crccnf.write(|writer| writer.len().three().skipaddr().skip());
         // SAFETY: The BLE polynomial fits the `0x00XX_XXXX` field
-        self.radio.crcpoly.write(|writer| writer.crcpoly().variant(BLUETOOTH_CRC_POLYNOMIAL));
+        this.radio.crcpoly.write(|writer| writer.crcpoly().variant(BLUETOOTH_CRC_POLYNOMIAL));
         // SAFETY: The BLE advertising value fits the `0x00XX_XXXX` field
-        self.radio.crcinit.write(|writer| writer.crcinit().variant(ADVERTISING_CRC_INITIAL_VALUE));
+        this.radio.crcinit.write(|writer| writer.crcinit().variant(ADVERTISING_CRC_INITIAL_VALUE));
 
-        // Disable inherited interrupt sources and discard any pending completion
-        let enabled = self.radio.intenset.read().bits();
-        // SAFETY: Only bits for currently enabled interrupt sources are written to INTENCLR
-        self.radio.intenclr.write(|writer| unsafe { writer.bits(enabled) });
-        self.radio.events_disabled.reset();
-        NVIC::unpend(Interrupt::RADIO);
+        // Init the singleton
+        RADIO_STATE.set(this);
+        &RADIO_STATE
     }
 
     /// Stages both packets and starts a complete timed extended-advertising transmission
@@ -140,7 +131,7 @@ impl RadioStatemachine {
         }
 
         // Reset radio and setup the state before the hardware or the interrupt handler can observe them
-        self.shutdown();
+        self.stop();
         ADV_EXT_IND.set(adv);
         AUX_ADV_IND.set(aux);
 
@@ -211,7 +202,7 @@ impl RadioStatemachine {
     /// Starts an immediate reception whose ADDRESS event starts the scheduling timer
     pub fn start_rx(&mut self, channel: u8, adv_coded_phy_s8: bool) {
         // Reset radio
-        self.shutdown();
+        self.stop();
 
         // Setup the timer and route the received address to its start task
         self.timer.configure_1mhz();
@@ -351,10 +342,12 @@ impl RadioStatemachine {
     }
 
     /// Returns RADIO and its scheduling resources to a clean inactive state
-    pub fn shutdown(&mut self) {
+    pub fn stop(&mut self) {
         // Prevent the completion handler and PPI from observing teardown
         NVIC::mask(Interrupt::RADIO);
-        self.radio.intenclr.write(|writer| writer.disabled().clear().framestart().clear());
+        let enabled = self.radio.intenset.read().bits();
+        // SAFETY: Only bits for currently enabled interrupt sources are written to INTENCLR
+        self.radio.intenclr.write(|writer| unsafe { writer.bits(enabled) });
 
         // Tear down PPI
         self.ppi0.disable();
@@ -385,13 +378,20 @@ impl RadioStatemachine {
         // Discard pending completion state before the next action installs its own waker
         self.has_completion_event = false;
         self.scheduled = ScheduledOperation::None;
+        self.waker = None;
     }
 
     /// Polls the shared RADIO completion interrupt
     pub fn poll_event(&mut self, context: &mut Context<'_>) -> bool {
-        // Reset and return the event after retaining the latest task waker
-        self.waker = Some(context.waker().clone());
-        mem::take(&mut self.has_completion_event)
+        // Get the completion event or store the new waker
+        let true = mem::take(&mut self.has_completion_event) else {
+            self.waker = Some(context.waker().clone());
+            return false;
+        };
+
+        // Delete the pending waker and return ready
+        self.waker = None;
+        true
     }
 
     /// Clears the RADIO events used by a BLE operation

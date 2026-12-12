@@ -6,7 +6,8 @@ use crate::cell::MutexCell;
 use crate::hal::{HfClock, PpiCh, RawTimer};
 use crate::packet::{BeaconPacket, RxConfig};
 use crate::radio::statemachine::RadioStatemachine;
-use core::future::{self, Future};
+use core::future::Future;
+use core::pin::Pin;
 use core::task::{Context, Poll};
 use nrf52840_pac::RADIO;
 
@@ -22,91 +23,74 @@ impl BleRadio {
         Self { statemachine }
     }
 
-    /// Configures the shared BLE PHY and packet format
-    pub fn startup(&mut self) {
-        self.statemachine.with_mut(RadioStatemachine::startup);
-    }
-
-    /// Returns RADIO and its scheduling resources to a clean inactive state
-    pub fn shutdown(&mut self) {
-        self.statemachine.with_mut(RadioStatemachine::shutdown);
-    }
-
     /// The radio as RX radio instance
-    pub fn as_rx(&mut self) -> BleRadioRx<'_> {
-        BleRadioRx { radio: self }
+    pub fn receive(&mut self, rx: &RxConfig) -> RxTask<'_> {
+        self.statemachine.with_mut(|state| state.set_filter_rx(rx.filter));
+        self.statemachine.with_mut(|state| state.start_rx(rx.adv_channel, rx.adv_coded_phy_s8));
+        RxTask { radio: self }
     }
 
     /// The radio as TX radio instance
-    pub fn as_tx(&mut self) -> BleRadioTx<'_> {
-        BleRadioTx { radio: self }
-    }
-
-    /// Polls the RADIO completion state
-    fn poll_event(&mut self, context: &mut Context<'_>) -> bool {
-        self.statemachine.with_mut(|state| state.poll_event(context))
+    pub fn send(&mut self, packet: &BeaconPacket) -> TxTask<'_> {
+        let (adv, aux) = packet.tx_radio();
+        self.statemachine.with_mut(|state| state.start_tx(adv, aux));
+        TxTask { radio: self }
     }
 }
 impl Drop for BleRadio {
     fn drop(&mut self) {
-        self.shutdown();
+        self.statemachine.with_mut(RadioStatemachine::stop);
     }
 }
 
-/// An exclusive view of the radio for receiving BLE beacons
-pub struct BleRadioRx<'a> {
+/// An RX task
+pub struct RxTask<'a> {
     /// The underlying radio
     radio: &'a mut BleRadio,
 }
-impl<'a> BleRadioRx<'a> {
-    /// Starts listening on a primary advertising channel and waits for a complete beacon
-    pub fn receive(&mut self, rx: RxConfig) -> impl Future<Output = BeaconPacket> {
-        self.radio.statemachine.with_mut(|state| state.set_filter_rx(rx.filter));
-        self.radio.statemachine.with_mut(|state| state.start_rx(rx.adv_channel, rx.adv_coded_phy_s8));
+impl Future for RxTask<'_> {
+    type Output = Option<BeaconPacket>;
 
-        future::poll_fn(move |cx| {
-            // Yield if the radio has not made any progress yet
-            let true = self.radio.poll_event(cx) else {
-                return Poll::Pending;
-            };
+    fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
+        // Yield if the radio has not made any progress yet
+        let true = self.radio.statemachine.with_mut(|state| state.poll_event(cx)) else {
+            return Poll::Pending;
+        };
 
-            // Attempt to finalize the RX operation or retry
-            if let Some((adv, aux)) = self.radio.statemachine.with_mut(RadioStatemachine::complete_rx)
-                && let Some(packet) = BeaconPacket::from_radio(adv, aux)
-            {
-                // We have received a valid packet
-                self.radio.shutdown();
-                Poll::Ready(packet)
-            } else {
-                // Whatever we received was not what we expected, so try again
-                self.radio.statemachine.with_mut(|state| state.start_rx(rx.adv_channel, rx.adv_coded_phy_s8));
-                Poll::Pending
-            }
-        })
+        // Attempt to finalize the RX operation or retry
+        let Some((adv, aux)) = self.radio.statemachine.with_mut(RadioStatemachine::complete_rx) else {
+            return Poll::Ready(None);
+        };
+
+        // Parse the received packet
+        Poll::Ready(BeaconPacket::from_radio(adv, aux))
     }
 }
-impl Drop for BleRadioRx<'_> {
+impl Drop for RxTask<'_> {
     fn drop(&mut self) {
         // Drop any existing filter by setting a retain-all "filter"
         self.radio.statemachine.with_mut(|state| state.set_filter_rx(|_| true));
+        self.radio.statemachine.with_mut(RadioStatemachine::stop);
     }
 }
 
-/// An exclusive view of the radio for transmitting BLE beacons
-pub struct BleRadioTx<'a> {
+/// A TX task
+pub struct TxTask<'a> {
     /// The underlying radio
     radio: &'a mut BleRadio,
 }
-impl<'a> BleRadioTx<'a> {
-    /// Starts one advertising event
-    ///
-    pub fn send(&mut self, packet: &BeaconPacket) -> impl Future<Output = ()> {
-        let (adv, aux) = packet.tx_radio();
-        self.radio.statemachine.with_mut(|state| state.start_tx(adv, aux));
+impl Future for TxTask<'_> {
+    type Output = ();
 
-        future::poll_fn(|cx| match self.radio.poll_event(cx) {
+    fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
+        match self.radio.statemachine.with_mut(|state| state.poll_event(cx)) {
             true => Poll::Ready(()),
             false => Poll::Pending,
-        })
+        }
+    }
+}
+impl Drop for TxTask<'_> {
+    fn drop(&mut self) {
+        self.radio.statemachine.with_mut(RadioStatemachine::stop);
     }
 }

@@ -36,14 +36,14 @@ async fn send(radio: &mut BleRadio, device_info: DeviceInfo) {
     
     // Advertise packet
     let packet = BeaconPacket::new(service, txconfig);
-    radio.as_tx().send(&packet).await;
+    radio.send(&packet).await;
 }
 
 async fn receive(radio: &mut BleRadio) {
     let rxconfig = RxConfig::new(37);
-    let packet = radio.as_rx().receive(rxconfig).await;
-
-    if packet.service_uuid() == SERVICE_UUID {
+    if let Some(packet) = radio.receive(&rxconfig).await
+        && packet.service_uuid() == SERVICE_UUID
+    {
         let mac = packet.mac();
         let payload = packet.payload();
         todo!("do something with the incoming data here");
