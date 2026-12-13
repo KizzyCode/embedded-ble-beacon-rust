@@ -10,8 +10,7 @@
 Welcome to `nrf52840-ble-beacon` 🎉
 
 `nrf52840-ble-beacon` is a minimal crate to send and receive BLE beacons by driving the radio peripheral directly and
-without utilizing a firmware blob, radio SDK or protocol stack. The default build accesses peripherals directly through
-`nrf52840-pac`.
+without utilizing a firmware blob, radio SDK or protocol stack.
 
 
 ## Here Be Dragons
