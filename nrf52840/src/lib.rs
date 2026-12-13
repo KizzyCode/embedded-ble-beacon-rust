@@ -12,9 +12,9 @@
 
 mod cell;
 
-pub mod ble;
 pub mod hal;
+pub mod packet;
+pub mod radio;
 
-pub use crate::ble::radio::BleRadio;
-pub use crate::ble::rx::BleBeaconRxRadio;
-pub use crate::ble::tx::BleBeaconTxRadio;
+pub use crate::packet::{BeaconPacket, RxConfig, ServiceConfig, TxConfig};
+pub use crate::radio::BleRadio;

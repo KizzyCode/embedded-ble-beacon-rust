@@ -6,10 +6,12 @@
 use core::future::Future;
 use core::panic::PanicInfo;
 use core::pin::pin;
+use core::str;
 use core::task::{Context, Waker};
 use cortex_m_rt::entry;
+use nrf52840_ble_beacon::BleRadio;
 use nrf52840_ble_beacon::hal::{HfClock, Ppi, RawTimer};
-use nrf52840_ble_beacon::{BleBeaconRxRadio, BleRadio};
+use nrf52840_ble_beacon::packet::RxConfig;
 use nrf52840_pac::Peripherals;
 
 const SERVICE_UUID: u128 = 0x38109E50_92BF_4FA7_BAAA_6767CE0B8421;
@@ -28,16 +30,23 @@ async fn receive() -> ! {
     let clock = HfClock::start(peripherals.CLOCK);
     let (ppi0, ppi1) = Ppi::new(peripherals.PPI).channels();
     let mut radio = BleRadio::new(peripherals.RADIO, RawTimer::Timer0(peripherals.TIMER0), ppi0, ppi1, clock);
-    let mut receiver = BleBeaconRxRadio::new(&mut radio);
 
-    loop {
-        let packet = receiver.receive(37).await;
+    let rxconfig = RxConfig::new(37);
+    let mut rxnum = 0u16;
+    'recv_loop: loop {
+        let Some(packet) = radio.receive(&rxconfig).await else {
+            continue 'recv_loop;
+        };
+
         if packet.service_uuid() == SERVICE_UUID {
             let mac = packet.mac();
-            match core::str::from_utf8(packet.payload()) {
-                Ok(payload) => cortex_m_semihosting::hprintln!("{mac:02X?} {payload}"),
-                Err(_) => cortex_m_semihosting::hprintln!("{mac:02X?} {:02X?}", packet.payload()),
-            }
+            let Ok(payload) = str::from_utf8(packet.payload()) else {
+                continue 'recv_loop;
+            };
+
+            #[cfg(debug_assertions)]
+            cortex_m_semihosting::hprintln!("RX 0x{rxnum:04X}: {mac:02X?} {payload}");
+            rxnum = rxnum.wrapping_add(1);
         }
     }
 }

@@ -9,9 +9,9 @@ use core::pin::pin;
 use core::task::{Context, Waker};
 use cortex_m::delay::Delay;
 use cortex_m_rt::entry;
-use nrf52840_ble_beacon::ble::tx::TxPacket;
 use nrf52840_ble_beacon::hal::{DeviceInfo, HfClock, Ppi, RawTimer};
-use nrf52840_ble_beacon::{BleBeaconTxRadio, BleRadio};
+use nrf52840_ble_beacon::packet::{BeaconPacket, ServiceConfig};
+use nrf52840_ble_beacon::{BleRadio, TxConfig};
 use nrf52840_pac::{CorePeripherals, Peripherals};
 
 const SERVICE_UUID: u128 = 0x38109E50_92BF_4FA7_BAAA_6767CE0B8421;
@@ -33,11 +33,29 @@ async fn send() -> ! {
     let clock = HfClock::start(peripherals.CLOCK);
     let (ppi0, ppi1) = Ppi::new(peripherals.PPI).channels();
     let mut radio = BleRadio::new(peripherals.RADIO, RawTimer::Timer0(peripherals.TIMER0), ppi0, ppi1, clock);
-    let mut transmitter = BleBeaconTxRadio::new(&mut radio, device);
 
-    let packet = TxPacket::new(0, 1, SERVICE_UUID, b"::ble beacon test message");
+    let mac = device.mac_address();
+    let service = ServiceConfig::new(mac, 0, SERVICE_UUID);
+    let payload = "::ble beacon test message";
+
+    let mut txnum = 0u16;
     loop {
-        transmitter.send(&packet, (37, 0)).await;
+        // Send the same beacon across all discovery channels and spread it over the data channels
+        let txconfig = TxConfig::new(37, 0, txnum, payload);
+        let packet = BeaconPacket::new(service, txconfig);
+        radio.send(&packet).await;
+
+        let txconfig = TxConfig::new(38, 18, txnum, payload);
+        let packet = BeaconPacket::new(service, txconfig);
+        radio.send(&packet).await;
+
+        let txconfig = TxConfig::new(39, 36, txnum, payload);
+        let packet = BeaconPacket::new(service, txconfig);
+        radio.send(&packet).await;
+
+        #[cfg(debug_assertions)]
+        cortex_m_semihosting::hprintln!("TX 0x{txnum:04X}: {mac:02X?} {payload}");
+        txnum = (txnum + 1) & 0x0FFF;
         delay.delay_ms(1_000);
     }
 }

@@ -1,6 +1,6 @@
 [![License BSD-2-Clause](https://img.shields.io/badge/License-BSD--2--Clause-blue.svg)](https://opensource.org/licenses/BSD-2-Clause)
 [![License MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![AppVeyor CI](https://ci.appveyor.com/api/projects/status/github/KizzyCode/nrf52840-ble-beacon-rust?svg=true)](https://ci.appveyor.com/project/KizzyCode/nrf52840-ble-beacon-rust)
+[![AppVeyor CI](https://ci.appveyor.com/api/projects/status/github/KizzyCode/embedded-ble-beacon-rust?svg=true)](https://ci.appveyor.com/project/KizzyCode/embedded-ble-beacon-rust)
 
 # `embedded-ble-beacon`
 Welcome to `embedded-ble-beacon` 🎉
